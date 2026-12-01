@@ -10,9 +10,10 @@ import AppKit
 ///
 /// A hidden icon loses its place: the menu bar forgets where a hidden item was and puts it back at
 /// the far end. So just before it shows again the icon is handed a place in the menu bar's own terms:
-/// right beside the line, in the family's order (the line, then Tuck, Pulse, Hum and Glow), so the four
-/// always come back together after it, and the menu bar keeps that place from then on. Without word
-/// of where the line is (Line Apps quitting, or one from before), it goes back where it was.
+/// just left of the line, in the family's order (Tuck, Pulse, Hum and Glow, then the line), so the four
+/// always come back together beside it and never among other apps' icons. The line's place comes with
+/// the unfold, or from Line Apps' own settings when it doesn't (Line Apps quitting, or one from before).
+/// An app that opens while its icon is out puts it there too.
 ///
 /// The same file is in Tuck, Pulse, Hum and Glow; the copy in the line-apps repository
 /// (Shared/LineAppsFold.swift) is the one to change first.
@@ -72,8 +73,22 @@ final class LineAppsFold {
             fold(true, lineX: nil, linePlace: nil, animated: false)
         } else if let name = name(), UserDefaults.standard.object(forKey: Self.visibleKey(name)) as? Bool == false {
             // Left hidden by a quit that never said so; the line isn't holding it, so it shows.
+            if let slot = besideLine(nil) { place = slot }
             handBackPlace()
             setHidden(false)
+        } else if running, let name = name(), let slot = besideLine(nil),
+                  UserDefaults.standard.object(forKey: Self.placeKey(name)) as? Double != slot {
+            // Out, but not beside the line (the line moved, or this is the first time): the menu bar
+            // takes a place only as an icon shows, so it goes and comes straight back there.
+            // The pause lets an icon SwiftUI makes (Glow's) really go before it comes back.
+            place = slot
+            setHidden(true)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !self.isFolded else { return }
+                self.handBackPlace()
+                self.setHidden(false)
+            }
         }
     }
 
@@ -82,7 +97,7 @@ final class LineAppsFold {
         isFolded = folded
         change += 1
         watchForLineQuitting(folded)
-        if !folded, let linePlace, let slot = besideLine(linePlace) { place = slot }
+        if !folded, let slot = besideLine(linePlace) { place = slot }
         if folded {
             notePlace(laidOut: animated)
             delay = 0
@@ -144,17 +159,21 @@ final class LineAppsFold {
         UserDefaults.standard.removeObject(forKey: visibleKey(name))
     }
 
-    /// Each app's turn after the line: the first is nearest the line.
-    private static let order = ["com.millerroberts.tuck": 1, "com.millerroberts.pulse": 2,
-                                "com.millerroberts.hum": 3, "com.millerroberts.glow": 4]
+    /// Each app's turn before the line: the first is nearest the line, so left to right they read
+    /// Tuck, Pulse, Hum, Glow, then the line.
+    private static let order = ["com.millerroberts.glow": 1, "com.millerroberts.hum": 2,
+                                "com.millerroberts.pulse": 3, "com.millerroberts.tuck": 4]
 
-    /// The place just right of the line for this app, in the family's order. The menu bar orders items by
+    /// The place just left of the line for this app, in the family's order. The menu bar orders items by
     /// their kept places, larger to the left (not by where they sit, which drifts as other icons come and
-    /// go), so a place a hair under the line's puts the icon right after it, before anything else, the
-    /// four in turn.
-    private func besideLine(_ linePlace: Double) -> Double? {
-        guard let id = Bundle.main.bundleIdentifier?.lowercased(), let turn = Self.order[id] else { return nil }
-        return linePlace - Double(turn) / 10
+    /// go). Every other icon's place is a whole number, so a few tenths over the line's puts the icon
+    /// straight before it, with nothing between, the four in turn. Without the line's place from the
+    /// unfold, it is read from Line Apps' own settings, where the menu bar keeps it.
+    private func besideLine(_ linePlace: Double?) -> Double? {
+        guard let id = Bundle.main.bundleIdentifier?.lowercased(), let turn = Self.order[id],
+              let line = linePlace ?? UserDefaults(suiteName: Self.lineBundleID)?.object(forKey: Self.placeKey("LineAppsLine")) as? Double
+        else { return nil }
+        return line + Double(turn) / 10
     }
 
     /// Notes where the icon is before it goes. One collapsed as the app opens isn't laid out yet, so
